@@ -1,0 +1,22 @@
+
+curl -X POST http://localhost:3750/api/verify-and-send \
+  -H "Content-Type: application/json" \
+  -d '{
+    "domain": "vietget.online",
+    "email": "njs1@ukr.net",
+    "code": "156203",
+    "quizTitle": "Tính cách & Tình yêu của bạn",
+    "score": 99,
+    "name": "Người chơi xuất sắc",
+    "correct": 24,
+    "total": 25,
+    "progress": 99,
+    "answersHtml": "<div style=\"color:green;font-size:18px\">✅ Câu 1: Đúng – Bạn cực kỳ thông minh<br>✅ Câu 2: Đúng – Bạn rất lãng mạn<br>✅ Câu 3–25: Hoàn hảo!</div>"
+
+  }'
+                                     
+curl -X POST http://localhost:3750/api/send-code \
+  -H "Content-Type: application/json" \
+  -d '{"domain":"vietget.online","email":"njs1@ukr.net"}'
+
+
