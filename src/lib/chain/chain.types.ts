@@ -8,6 +8,7 @@ export interface ChainTemplate {
   client_id: number;
   chain_type: ChainType;
   quiz_id: number | null;
+  app: string | null;  // NEW
   step: number;
   delay_minutes: number;
   subject: string;
@@ -40,7 +41,7 @@ export interface ChainJob {
 export interface ChainSettings {
   id: number;
   client_id: number;
-  default_delays: number[]; // JSON в БД
+  default_delays: number[];
   merge_window_minutes: number;
   min_quizzes_for_general: number;
   enabled: boolean;
@@ -51,6 +52,7 @@ export interface TriggerChainParams {
   userUuid: string;
   email: string;
   quizId: number;
+  app?: string;  // NEW
   name?: string;
   templateData?: Record<string, any>;
 }
@@ -59,6 +61,7 @@ export interface CreateTemplateParams {
   clientId: number;
   chainType: ChainType;
   quizId?: number | null;
+  app?: string | null;  // NEW
   step: number;
   delayMinutes?: number;
   subject: string;
@@ -70,4 +73,16 @@ export interface UpdateTemplateParams {
   subject?: string;
   html?: string;
   active?: boolean;
+}
+
+// NEW: Для upsert
+export interface UpsertTemplateParams {
+  clientId: number;
+  chainType: ChainType;
+  quizId: number | null;
+  app: string | null;
+  step: number;
+  delayMinutes?: number;
+  subject: string;
+  html: string;
 }

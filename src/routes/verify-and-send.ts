@@ -1,5 +1,3 @@
-// src/routes/verify-and-send.ts
-
 import { Hono } from "hono";
 import { redis } from "../lib/redis";
 import { renderTemplate } from "../lib/template";
@@ -11,22 +9,32 @@ const router = new Hono();
 
 router.post("/", async (c) => {
   const body = await c.req.json();
+  log.info(`=== verify-and-send REQUEST ===`);
+  log.info(`Body: ${JSON.stringify(body)}`);
+
   const { 
     domain, 
     email, 
     code, 
     app,
-    // Данные для цепочки (опционально)
     userUuid,
     quizId,
     triggerChain: shouldTriggerChain = true,
     ...resultData 
   } = body;
 
+  // Нормализация
+  const normalizedApp = app || null;
+  const normalizedQuizId = quizId ? Number(quizId) : null;
+
+  log.info(`Normalized: domain=${domain}, app=${normalizedApp}, quizId=${normalizedQuizId}`);
+  log.info(`resultData: ${JSON.stringify(resultData)}`);
+
   if (!domain || !email || !code) {
     return c.json({ success: false, error: "domain, email, code обязательны" }, 400);
   }
 
+  // Проверка кода
   const redisKey = `code:${domain}:${email}`;
   const storedEncrypted = await redis.get(redisKey);
 
@@ -45,18 +53,17 @@ router.post("/", async (c) => {
   await redis.del(redisKey);
 
   try {
-    // 1. Отправляем результат (стандартная логика — работает всегда)
-    const mail = await renderTemplate(domain, "result", resultData, app);
+    // Отправляем результат — передаём app и quizId
+    const mail = await renderTemplate(domain, "result", resultData, normalizedApp, normalizedQuizId);
     await sendBrevoEmail({ to: email, ...mail });
 
-    log.info(`Результат отправлен | ${email} | ${domain} | app:${app || 'default'} | ${resultData.score}%`);
+    log.info(`Результат отправлен | ${email} | ${domain} | app:${normalizedApp || 'NULL'} | quizId:${normalizedQuizId || 'NULL'}`);
 
-    // 2. Цепочка — ТОЛЬКО если app явно указан (не null, не undefined, не пустая строка)
+    // Цепочка — только если есть app + userUuid + quizId
     let chainResult = null;
 
-    if (app && shouldTriggerChain && userUuid && quizId) {
-      // app есть → пробуем запустить цепочку
-      const client = await getClientByDomainAndApp(domain, app);
+    if (normalizedApp && shouldTriggerChain && userUuid && normalizedQuizId) {
+      const client = await getClientByDomainAndApp(domain, normalizedApp);
       
       if (client) {
         const settings = await getChainSettings(client.id);
@@ -67,7 +74,7 @@ router.post("/", async (c) => {
               clientId: client.id,
               userUuid,
               email,
-              quizId: Number(quizId),
+              quizId: normalizedQuizId,
               name: resultData.name,
               templateData: {
                 score: resultData.score,
@@ -75,9 +82,9 @@ router.post("/", async (c) => {
               },
             });
 
-            log.info(`Chain triggered | ${domain} | app:${app} | ${email} | status=${chainResult.status}`);
+            log.info(`Chain triggered | ${domain} | app:${normalizedApp} | ${email} | status=${chainResult.status}`);
           } catch (chainErr: any) {
-            log.error(`Chain trigger failed (non-blocking): ${chainErr.message}`);
+            log.error(`Chain trigger failed: ${chainErr.message}`);
           }
         }
       }
@@ -86,12 +93,12 @@ router.post("/", async (c) => {
     return c.json({ 
       success: true, 
       message: "Результат отправлен!",
-      chain: chainResult, // null если app не указан
+      chain: chainResult,
     });
 
   } catch (err: any) {
     log.error(`Ошибка отправки результата | ${err.message}`);
-    return c.json({ success: false, error: "Не удалось отправить результат" }, 500);
+    return c.json({ success: false, error: err.message }, 500);
   }
 });
 

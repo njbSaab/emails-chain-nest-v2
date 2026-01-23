@@ -113,6 +113,8 @@ router.get("/", async (c) => {
  * PUT /api/templates/by-client
  * Обновить или создать шаблон строго по client_id + quiz_id + app + type (upsert)
  */
+// src/routes/templates.ts
+
 router.put("/by-client", async (c) => {
   try {
     const body = await c.req.json();
@@ -124,31 +126,27 @@ router.put("/by-client", async (c) => {
       return c.json({ success: false, error: "domain, type и quiz_id обязательны" }, 400);
     }
 
-    // Находим клиента ТОЛЬКО по domain (app не проверяем здесь)
-    const client = await getClientByDomain(domain);
+    // ✅ ИСПРАВЛЕНИЕ: Ищем клиента по domain + app
+    const client = await getClientByDomainAndApp(domain, app);
     if (!client) {
-      log.error(`Client not found by domain: ${domain}`);
-      return c.json({ success: false, error: "Клиент не найден по domain" }, 404);
+      log.error(`Client not found: domain=${domain}, app=${app || 'NULL'}`);
+      return c.json({ success: false, error: "Клиент не найден" }, 404);
     }
 
-    log.info(`Found client: id=${client.id}, app_in_db=${client.app || 'NULL'}`);
+    log.info(`Found client: id=${client.id}, domain=${client.domain}, app=${client.app || 'NULL'}`);
 
-    // Сравниваем шаблон СТРОГО по quiz_id + app + type + client_id
-    // app приводим к trim и lower для надёжности
-    const normalizedApp = (app || '').trim().toLowerCase();
-
+    // Ищем существующий шаблон по client_id + quiz_id + type
+    // (app уже учтён при поиске клиента)
     const searchSql = `
       SELECT id FROM templates 
       WHERE client_id = ? 
         AND quiz_id = ? 
-        AND LOWER(TRIM(app)) = ? 
         AND type = ?
       LIMIT 1
     `;
-    const searchParams = [client.id, quiz_id, normalizedApp, type];
+    const searchParams = [client.id, quiz_id, type];
 
-    log.info(`Search template SQL: ${searchSql}`);
-    log.info(`Search params: ${JSON.stringify(searchParams)}`);
+    log.info(`Search template: client_id=${client.id}, quiz_id=${quiz_id}, type=${type}`);
 
     const [existing] = await db.execute(searchSql, searchParams);
     const foundCount = (existing as any[]).length;
@@ -164,7 +162,7 @@ router.put("/by-client", async (c) => {
       const [result] = await db.execute(
         `INSERT INTO templates (client_id, quiz_id, app, type, subject, html) 
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [client.id, quiz_id, app || null, type, subject, html]  // сохраняем app как есть
+        [client.id, quiz_id, app || null, type, subject, html]
       );
 
       const newId = (result as any).insertId;
@@ -173,7 +171,7 @@ router.put("/by-client", async (c) => {
       return c.json({ success: true, action: 'created', id: newId });
     }
 
-    // Обновляем
+    // Обновляем существующий
     const templateId = (existing as any[])[0].id;
 
     const updates: string[] = [];

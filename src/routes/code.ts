@@ -14,24 +14,26 @@ router.post("/", async (c) => {
     return c.json({ success: false, error: "domain и email обязательны" }, 400);
   }
 
-  // Нормализуем app: null/undefined → undefined для дефолтного поведения
-  const normalizedApp = app || undefined;
+  // app: undefined/null/"" → null, иначе строка
+  const normalizedApp = app || null;
 
-  log.info(`Запрос кода | ${email} | ${domain} | app: ${normalizedApp || 'default'}`);
+  log.info(`Запрос кода | ${email} | ${domain} | app: ${normalizedApp || 'NULL'}`);
 
   try {
     const code = String(Math.floor(100000 + Math.random() * 900000));
     const encrypted = CryptoJS.AES.encrypt(code, process.env.SECRET_KEY!).toString();
 
-    const mail = await renderTemplate(domain, "code", { code }, normalizedApp);
+    // Для code: quiz_id всегда null
+    const mail = await renderTemplate(domain, "code", { code }, normalizedApp, null);
+    log.info(`код---------- | ${code} }`);
 
     await sendBrevoEmail({ to: email, ...mail });
     await redis.set(`code:${domain}:${email}`, encrypted, { ex: 600 });
 
     return c.json({ success: true });
   } catch (err: any) {
-    log.error(`send-code ошибка | ${domain} | ${email} | app:${normalizedApp || 'default'} | ${err.message}`);
-    return c.json({ success: false, error: "Не удалось отправить" }, 500);
+    log.error(`send-code ошибка | ${domain} | ${email} | app:${normalizedApp || 'NULL'} | ${err.message}`);
+    return c.json({ success: false, error: err.message }, 500);
   }
 });
 

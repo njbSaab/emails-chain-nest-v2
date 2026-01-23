@@ -3,11 +3,15 @@
 import { Hono } from "hono";
 import {
   getTemplates,
+  getTemplatesByAppAndQuiz,
   getTemplateById,
   createTemplate,
   updateTemplate,
   deleteTemplate,
+  upsertTemplateByAppAndQuiz,
+  upsertChainTemplatesByAppAndQuiz,
   getClientByDomainAndApp,
+  getClientByDomain,
 } from "../../lib/chain/chain.service";
 import { log } from "../../utils/logger";
 import type { ChainType } from "../../lib/chain/chain.types";
@@ -16,33 +20,68 @@ const router = new Hono();
 
 /**
  * GET /api/chain/templates
- * Получить список шаблонов цепочек
+ * Получить шаблоны цепочки
+ * 
+ * УПРОЩЁННЫЙ вариант: ищем по app + quizId
  * 
  * Query:
- *   domain: string (обязательно)
+ *   app: string (обязательно)
+ *   quizId: number (обязательно)
+ *   chainType?: 'PERSONAL' | 'GENERAL'
+ *   
+ * Альтернативный вариант (legacy):
+ *   domain: string
  *   app?: string
  *   chainType?: 'PERSONAL' | 'GENERAL'
- *   quizId?: number (для PERSONAL)
+ *   quizId?: number
  */
 router.get("/", async (c) => {
   try {
-    const domain = c.req.query("domain");
-    const app = c.req.query("app");
-    const chainType = c.req.query("chainType") as ChainType | undefined;
+    const app      = c.req.query("app");
     const quizIdRaw = c.req.query("quizId");
+    const chainType = c.req.query("chainType") as ChainType | undefined;
+    const domain    = c.req.query("domain");
 
+    // ───────────────────────────────────────────────
+    // 1. Современный упрощённый путь (самый приоритетный)
+    // ───────────────────────────────────────────────
+    if (app && quizIdRaw && quizIdRaw !== 'null') {
+      const quizId = Number(quizIdRaw);
+      if (isNaN(quizId)) {
+        return c.json({ success: false, error: "quizId должен быть числом" }, 400);
+      }
+
+      log.info(`GET templates (modern) | app=${app} | quizId=${quizId} | chainType=${chainType || 'ALL'}`);
+
+      const templates = await getTemplatesByAppAndQuiz(app, quizId, chainType);
+
+      return c.json({
+        success: true,
+        templates,
+      });
+    }
+
+    // ───────────────────────────────────────────────
+    // 2. Legacy путь — требуется domain
+    // ───────────────────────────────────────────────
     if (!domain) {
-      return c.json({ success: false, error: "domain обязателен" }, 400);
+      return c.json({ 
+        success: false, 
+        error: "Для legacy-режима обязателен параметр domain" 
+      }, 400);
     }
 
-    const client = await getClientByDomainAndApp(domain, app);
+    const client = await getClientByDomain(domain);
     if (!client) {
-      return c.json({ success: false, error: "Client не найден" }, 404);
+      return c.json({ success: false, error: "Client не найден по domain" }, 404);
     }
 
-    const quizId = quizIdRaw === 'null' ? null : quizIdRaw ? Number(quizIdRaw) : undefined;
+    const quizId = quizIdRaw === 'null' || !quizIdRaw ? null : Number(quizIdRaw);
+    if (quizId !== null && isNaN(quizId)) {
+      return c.json({ success: false, error: "quizId должен быть числом или null" }, 400);
+    }
 
-    const templates = await getTemplates(client.id, chainType, quizId);
+    const templates = await getTemplates(client.id, chainType, quizId, app);
 
     return c.json({
       success: true,
@@ -58,7 +97,6 @@ router.get("/", async (c) => {
 
 /**
  * GET /api/chain/templates/:id
- * Получить шаблон по ID
  */
 router.get("/:id", async (c) => {
   try {
@@ -82,30 +120,17 @@ router.get("/:id", async (c) => {
 
 /**
  * POST /api/chain/templates
- * Создать новый шаблон
- * 
- * Body:
- * {
- *   domain: string;
- *   app?: string;
- *   chainType: 'PERSONAL' | 'GENERAL';
- *   quizId?: number;        // null для GENERAL
- *   step: number;           // порядок в цепочке
- *   delayMinutes?: number;  // задержка (по умолчанию 1440 = 24ч)
- *   subject: string;
- *   html: string;
- * }
+ * Создать шаблон (требует domain для получения client_id)
  */
 router.post("/", async (c) => {
   try {
     const body = await c.req.json();
     const { domain, app, chainType, quizId, step, delayMinutes, subject, html } = body;
 
-    // Валидация
-    if (!domain || !chainType || !step || !subject || !html) {
+    if (!domain || !app || !chainType || step === undefined || !subject || !html) {
       return c.json({
         success: false,
-        error: "domain, chainType, step, subject и html обязательны",
+        error: "domain, app, chainType, step, subject и html обязательны",
       }, 400);
     }
 
@@ -116,7 +141,7 @@ router.post("/", async (c) => {
       }, 400);
     }
 
-    const client = await getClientByDomainAndApp(domain, app);
+    const client = await getClientByDomain(domain);
     if (!client) {
       return c.json({ success: false, error: "Client не найден" }, 404);
     }
@@ -124,14 +149,15 @@ router.post("/", async (c) => {
     const id = await createTemplate({
       clientId: client.id,
       chainType,
-      quizId: chainType === 'GENERAL' ? null : (quizId ?? null),
+      quizId: quizId ?? null,
+      app: app || null,
       step: Number(step),
       delayMinutes: delayMinutes ? Number(delayMinutes) : undefined,
       subject,
       html,
     });
 
-    log.info(`Template created | id=${id} | ${chainType} | step=${step}`);
+    log.info(`Template created | id=${id} | ${chainType} | step=${step} | app=${app}`);
 
     return c.json({
       success: true,
@@ -140,11 +166,10 @@ router.post("/", async (c) => {
     });
 
   } catch (err: any) {
-    // Проверяем на дубликат (unique constraint)
     if (err.code === 'ER_DUP_ENTRY') {
       return c.json({
         success: false,
-        error: "Шаблон с таким step уже существует для этого chainType/quizId",
+        error: "Шаблон с таким step уже существует",
       }, 409);
     }
 
@@ -154,16 +179,157 @@ router.post("/", async (c) => {
 });
 
 /**
- * PUT /api/chain/templates/:id
- * Обновить шаблон
+ * PUT /api/chain/templates/by-client
+ * УПРОЩЁННЫЙ upsert по app + quizId + chainType + step
  * 
- * Body (все поля опциональные):
+ * Body:
  * {
+ *   app: string;
+ *   quizId: number;
+ *   chainType: 'PERSONAL' | 'GENERAL';
+ *   step: number;
  *   delayMinutes?: number;
- *   subject?: string;
- *   html?: string;
- *   active?: boolean;
+ *   subject: string;
+ *   html: string;
+ *   domain?: string;  // Опционально, для создания новых
  * }
+ */
+router.put("/by-client", async (c) => {
+  try {
+    const body = await c.req.json();
+    const { app, quizId, chainType, step, delayMinutes, subject, html, domain } = body;
+
+    log.info(`by-client request: app=${app}, quizId=${quizId}, chainType=${chainType}, step=${step}`);
+
+    if (!app || quizId === undefined || !chainType || step === undefined || !subject || !html) {
+      return c.json({ 
+        success: false, 
+        error: "app, quizId, chainType, step, subject и html обязательны" 
+      }, 400);
+    }
+
+    if (!['PERSONAL', 'GENERAL'].includes(chainType)) {
+      return c.json({
+        success: false,
+        error: "chainType должен быть PERSONAL или GENERAL",
+      }, 400);
+    }
+
+    // Получаем clientId если нужен для создания
+    let clientId: number | undefined;
+    if (domain) {
+      const client = await getClientByDomain(domain);
+      if (client) {
+        clientId = client.id;
+      }
+    }
+
+    const result = await upsertTemplateByAppAndQuiz({
+      app,
+      quizId: Number(quizId),
+      chainType,
+      step: Number(step),
+      delayMinutes: delayMinutes ? Number(delayMinutes) : undefined,
+      subject,
+      html,
+      clientId,
+    });
+
+    return c.json({
+      success: true,
+      action: result.action,
+      id: result.id,
+    });
+
+  } catch (err: any) {
+    log.error(`by-client error: ${err.message}`);
+    return c.json({ success: false, error: err.message }, 500);
+  }
+});
+
+/**
+ * PUT /api/chain/templates/bulk
+ * УПРОЩЁННЫЙ bulk upsert по app + quizId
+ * 
+ * Body:
+ * {
+ *   app: string;
+ *   quizId: number;
+ *   chainType: 'PERSONAL' | 'GENERAL';
+ *   templates: Array<{
+ *     step: number;
+ *     delayMinutes?: number;
+ *     subject: string;
+ *     html: string;
+ *   }>;
+ *   domain?: string;  // Опционально, для создания новых
+ * }
+ */
+router.put("/bulk", async (c) => {
+  try {
+    const body = await c.req.json();
+    const { app, quizId, chainType, templates, domain } = body;
+
+    log.info(`bulk request: app=${app}, quizId=${quizId}, chainType=${chainType}, templates=${templates?.length}`);
+
+    if (!app || quizId === undefined || !chainType || !Array.isArray(templates) || templates.length === 0) {
+      return c.json({ 
+        success: false, 
+        error: "app, quizId, chainType и templates[] обязательны" 
+      }, 400);
+    }
+
+    if (!['PERSONAL', 'GENERAL'].includes(chainType)) {
+      return c.json({
+        success: false,
+        error: "chainType должен быть PERSONAL или GENERAL",
+      }, 400);
+    }
+
+    // Валидация каждого шаблона
+    for (const t of templates) {
+      if (t.step === undefined || !t.subject || !t.html) {
+        return c.json({
+          success: false,
+          error: "Каждый шаблон должен иметь step, subject и html",
+        }, 400);
+      }
+    }
+
+    // Получаем clientId если нужен
+    let clientId: number | undefined;
+    if (domain) {
+      const client = await getClientByDomain(domain);
+      if (client) {
+        clientId = client.id;
+      }
+    }
+
+    const result = await upsertChainTemplatesByAppAndQuiz(
+      app,
+      Number(quizId),
+      chainType,
+      templates,
+      clientId
+    );
+
+    log.info(`Bulk upsert done: created=${result.created}, updated=${result.updated}`);
+
+    return c.json({
+      success: true,
+      created: result.created,
+      updated: result.updated,
+      ids: result.ids,
+    });
+
+  } catch (err: any) {
+    log.error(`bulk error: ${err.message}`);
+    return c.json({ success: false, error: err.message }, 500);
+  }
+});
+
+/**
+ * PUT /api/chain/templates/:id
  */
 router.put("/:id", async (c) => {
   try {
@@ -201,7 +367,6 @@ router.put("/:id", async (c) => {
 
 /**
  * DELETE /api/chain/templates/:id
- * Удалить шаблон
  */
 router.delete("/:id", async (c) => {
   try {
